@@ -6,6 +6,7 @@ from telegram import Update
 from telegram.ext import Application, MessageHandler, filters, ContextTypes
 import logging
 import random
+import sys
 
 # --- Configuration ---
 # Set up logging for console output
@@ -19,6 +20,12 @@ ALLOWED_CHAT_ID = REPLACE THIS
 INSTAGRAM_USERNAME = "REPLACE THIS"
 INSTAGRAM_PASSWORD = "REPLACE THIS" # ⚠️ REPLACE THIS WITH YOUR ACTUAL PASSWORD
 
+# ❌ PROXY CONFIGURATION REMOVED ❌
+INSTAGRAM_PROXY = None
+
+# Global Client Storage
+INSTAGRAM_CLIENT = None
+
 # Internal File Paths
 DOWNLOAD_TEMP_DIR = "temp_reel_download"
 FINAL_REEL_PATH = "downloaded_reel.mp4"
@@ -27,11 +34,11 @@ FINAL_REEL_PATH = "downloaded_reel.mp4"
 BASE_CAPTIONS = [
     "Just dropped this banger for the feed! 🔥",
     "Had to share this one. Enjoy! 😉",
-    # "Caught this on camera—pure gold. 🏆",
-    # "Mood: Unstoppable. 💪",
+    "Caught this on camera—pure gold. 🏆",
+    "Mood: Unstoppable. 💪",
     "Watch until the end! 😂",
     "Check out this hilarious reel! 🤣",
-    # "Viral content incoming... prepare yourselves. 👀",
+    "Viral content incoming... prepare yourselves. 👀",
     "This is too good not to share."
 ]
 
@@ -43,17 +50,36 @@ VIRAL_HASHTAGS = [
 ]
 MAX_HASHTAGS = 5
 
-# --- 1. Instagram Reel Download (using Instaloader) ---
 
-def download_reel(reel_url: str, output_dir: str, output_path: str) -> bool:
-    """
-    Downloads an Instagram Reel using Instaloader, now including login to fix 403 errors.
-    """
-    logging.info(f"Starting download process for URL: {reel_url}")
+# --- 1. Instagram Login Function (Executed Once at Startup) ---
+
+def login_instagram():
+    """Initializes and logs in the global Instagrapi client."""
+    global INSTAGRAM_CLIENT
 
     if INSTAGRAM_PASSWORD == "YOUR_INSTAGRAM_PASSWORD":
-        logging.error("Instaloader failed. Instagram password is not configured.")
-        return False
+        logging.error("FATAL: Instagram password is not configured. Aborting startup.")
+        sys.exit(1)
+
+    try:
+        cl = Client()
+
+        # ❌ PROXY REMOVED: Instagrapi client login now direct
+
+        logging.info("Attempting Instagrapi login for persistent session...")
+        cl.login(INSTAGRAM_USERNAME, INSTAGRAM_PASSWORD)
+        logging.info("Instagrapi login successful. Session established.")
+        INSTAGRAM_CLIENT = cl
+        return True
+    except Exception as e:
+        logging.critical(f"FATAL: Initial Instagram Login Failed: {e}")
+        sys.exit(1)
+
+# --- 2. Instagram Reel Download (Instaloader) ---
+
+def download_reel(reel_url: str, output_dir: str, output_path: str) -> bool:
+    """Downloads an Instagram Reel using Instaloader, logging in temporarily."""
+    logging.info(f"Starting download process for URL: {reel_url}")
 
     if os.path.exists(output_dir):
         shutil.rmtree(output_dir)
@@ -64,9 +90,10 @@ def download_reel(reel_url: str, output_dir: str, output_path: str) -> bool:
             dirname_pattern=output_dir,
             filename_pattern="{shortcode}",
             quiet=True
+            # ❌ PROXY REMOVED: No 'proxy' argument passed here
         )
 
-        logging.info("Attempting Instaloader login...")
+        logging.info("Attempting temporary Instaloader login...")
         L.login(INSTAGRAM_USERNAME, INSTAGRAM_PASSWORD)
         logging.info("Instaloader login successful.")
 
@@ -90,10 +117,7 @@ def download_reel(reel_url: str, output_dir: str, output_path: str) -> bool:
             return True
 
     except Exception as e:
-        if "login" in str(e).lower():
-            logging.error("Instaloader Login Failed. Check credentials or if 2FA is required.")
-        else:
-            logging.error(f"Instaloader Download Error: {e}")
+        logging.error(f"Instaloader Download Error: {e}")
         return False
     finally:
         if os.path.exists(output_dir):
@@ -101,7 +125,7 @@ def download_reel(reel_url: str, output_dir: str, output_path: str) -> bool:
             logging.info(f"Removed temporary directory: {output_dir}")
 
 
-# --- 2. Instagram Video Upload (using instagrapi) ---
+# --- 3. Instagram Video Upload (using global instagrapi client) ---
 
 def generate_caption() -> str:
     """Generates a random caption and appends random viral hashtags."""
@@ -111,53 +135,38 @@ def generate_caption() -> str:
 
     return f"{base_caption}\n\n{hashtag_string}"
 
-# 🟢 This function now returns the success status, and the Telegram message will be handled by the caller.
 def upload_to_instagram(video_path: str) -> bool:
-    """Uploads a video file to Instagram using instagrapi."""
-    logging.info("Starting Instagram upload process...")
+    """Uploads a video file using the pre-logged-in global instagrapi client."""
+    global INSTAGRAM_CLIENT
+    logging.info("Starting Instagram upload process using persistent session...")
 
-    if INSTAGRAM_PASSWORD == "YOUR_INSTAGRAM_PASSWORD":
-        logging.error("Instagrapi failed. Instagram password is not configured.")
+    if INSTAGRAM_CLIENT is None:
+        logging.error("Upload failed: Global Instagram client is not initialized.")
         return False
 
     try:
-        cl = Client()
-
-        logging.info("Attempting Instagrapi login...")
-        cl.login(INSTAGRAM_USERNAME, INSTAGRAM_PASSWORD)
-        logging.info("Instagrapi login successful.")
-
         final_caption = generate_caption()
         logging.info(f"Final caption: {final_caption}")
 
         logging.info(f"Uploading file: {video_path}")
-        cl.clip_upload(
+        INSTAGRAM_CLIENT.clip_upload(
             path=video_path,
             caption=final_caption,
             usertags=[],
         )
 
         logging.info("Clip upload successful.")
-        cl.logout()
-        logging.info("Instagram client logged out.")
         return True
 
     except Exception as e:
-        # Check for the known benign Pydantic validation error
         if "validation errors for Media" in str(e):
              logging.warning("Benign Pydantic Validation Error detected. Post is SUCCESSFUL.")
-
-             # Crucially, we log out and return True because the post went through.
-             try:
-                 cl.logout()
-             except Exception:
-                 pass
              return True
 
         logging.error(f"Instagrapi Upload Error: {e}")
         return False
 
-# --- 3. Telegram Bot Handler ---
+# --- 4. Telegram Bot Handler ---
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handles incoming Telegram messages and orchestrates the workflow."""
@@ -188,7 +197,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 # --- STEP 2: UPLOAD ---
                 upload_success = upload_to_instagram(FINAL_REEL_PATH)
 
-                # 🟢 Send SUCCESS message directly after the upload function returns True
                 if upload_success:
                     await context.bot.send_message(chat_id, " 🎉 **3/3: SUCCESS!** Reel uploaded to your Instagram account.")
                 else:
@@ -214,14 +222,34 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 def main() -> None:
     """Start the bot."""
-    logging.info("Initializing Telegram Bot Application...")
-    application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
+    global INSTAGRAM_CLIENT
 
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    # 🟢 STEP 1: LOGIN ONCE
+    login_instagram()
 
-    logging.info("Bot is ready. Starting polling.")
-    print("\n🤖 Telegram Bot is running. Send a Reel link to your bot to start the process.\n")
-    application.run_polling(poll_interval=1)
+    # 🟢 STEP 2: RUN THE APPLICATION
+    try:
+        logging.info("Initializing Telegram Bot Application...")
+        application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
+        application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+
+        logging.info("Bot is ready. Starting polling.")
+        print("\n🤖 Telegram Bot is running. Send a Reel link to your bot to start the process.\n")
+        application.run_polling(poll_interval=1)
+
+    except Exception as e:
+        logging.critical(f"Telegram Bot Run Error: {e}")
+
+    finally:
+        # 🟢 STEP 3: LOGOUT ON EXIT (Guaranteed Cleanup)
+        if INSTAGRAM_CLIENT is not None:
+            logging.info("Program exiting. Logging out of the persistent Instagram session...")
+            try:
+                INSTAGRAM_CLIENT.logout()
+                logging.info("Instagram session logged out successfully.")
+            except Exception as e:
+                logging.warning(f"Error during final logout: {e}")
+
 
 if __name__ == "__main__":
     main()
